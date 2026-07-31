@@ -17,27 +17,64 @@ const PORT = process.env.PORT || 5000;
 app.use(cors());
 app.use(express.json({ limit: '50mb' }));
 
+// ─────────────────────────────────────────────────────────────────────────────
+// Storage Strategy:
+//  - Production (Vercel + Upstash):  use Redis via @upstash/redis
+//  - Local development:              use local db.json file
+// ─────────────────────────────────────────────────────────────────────────────
+
+const USE_REDIS = !!(process.env.UPSTASH_REDIS_REST_URL && process.env.UPSTASH_REDIS_REST_TOKEN);
+
+let redis = null;
+if (USE_REDIS) {
+  const { Redis } = await import('@upstash/redis');
+  redis = new Redis({
+    url: process.env.UPSTASH_REDIS_REST_URL,
+    token: process.env.UPSTASH_REDIS_REST_TOKEN,
+  });
+  console.log('✅ Usando Upstash Redis como banco de dados.');
+} else {
+  console.log('📁 Usando db.json local como banco de dados.');
+}
+
 const DB_FILE = path.join(__dirname, 'db.json');
 
-// Helper to read DB
-function readDB() {
+// ── Local (file-based) helpers ────────────────────────────────────────────────
+function readLocalDB() {
   if (!fs.existsSync(DB_FILE)) {
     fs.writeFileSync(DB_FILE, JSON.stringify({ pages: [] }, null, 2));
   }
   try {
-    const data = fs.readFileSync(DB_FILE, 'utf-8');
-    return JSON.parse(data);
-  } catch (e) {
+    return JSON.parse(fs.readFileSync(DB_FILE, 'utf-8'));
+  } catch {
     return { pages: [] };
   }
 }
 
-// Helper to write DB
-function writeDB(data) {
+function writeLocalDB(data) {
   fs.writeFileSync(DB_FILE, JSON.stringify(data, null, 2));
 }
 
-// Default initial sample page for demo preview
+// ── Unified DB helpers (Redis or file) ───────────────────────────────────────
+const PAGES_KEY = 'allofme:pages';
+
+async function getAllPages() {
+  if (USE_REDIS) {
+    const data = await redis.get(PAGES_KEY);
+    return Array.isArray(data) ? data : [];
+  }
+  return readLocalDB().pages;
+}
+
+async function saveAllPages(pages) {
+  if (USE_REDIS) {
+    await redis.set(PAGES_KEY, pages);
+  } else {
+    writeLocalDB({ pages });
+  }
+}
+
+// ── Seed demo page ────────────────────────────────────────────────────────────
 const demoPage = {
   id: 'exemplo-amor',
   names: 'Gabriel & Sofia',
@@ -67,20 +104,24 @@ const demoPage = {
   createdAt: new Date().toISOString()
 };
 
-// Seed demo page if empty
-const db = readDB();
-if (!db.pages.find(p => p.id === 'exemplo-amor')) {
-  db.pages.push(demoPage);
-  writeDB(db);
+// Seed only for local file mode (Redis is seeded on first request if needed)
+if (!USE_REDIS) {
+  const db = readLocalDB();
+  if (!db.pages.find(p => p.id === 'exemplo-amor')) {
+    db.pages.push(demoPage);
+    writeLocalDB(db);
+  }
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
 // API Routes
+// ─────────────────────────────────────────────────────────────────────────────
 
 // Create page
-app.post('/api/pages', (req, res) => {
+app.post('/api/pages', async (req, res) => {
   try {
     const { names, startDate, theme, musicUrl, coverPhoto, photos, letterTitle, letterContent, timeline, quiz, passcode, planPrice } = req.body;
-    
+
     const randomHash = Math.random().toString(36).substring(2, 9);
     const cleanNames = (names || 'casal').toLowerCase().replace(/[^a-z0-9]/g, '-').substring(0, 15);
     const id = `${cleanNames}-${randomHash}`;
@@ -103,16 +144,17 @@ app.post('/api/pages', (req, res) => {
       createdAt: new Date().toISOString()
     };
 
-    const currentDb = readDB();
-    currentDb.pages.push(newPage);
-    writeDB(currentDb);
+    const pages = await getAllPages();
 
-    return res.json({
-      success: true,
-      id,
-      checkoutUrl: `/checkout/${id}`,
-      surpriseUrl: `/surpresa/${id}`
-    });
+    // Ensure demo page exists
+    if (!pages.find(p => p.id === 'exemplo-amor')) {
+      pages.unshift(demoPage);
+    }
+
+    pages.push(newPage);
+    await saveAllPages(pages);
+
+    return res.json({ success: true, id, checkoutUrl: `/checkout/${id}`, surpriseUrl: `/surpresa/${id}` });
   } catch (error) {
     console.error('Erro ao criar página:', error);
     return res.status(500).json({ error: 'Erro interno ao salvar página.' });
@@ -120,39 +162,48 @@ app.post('/api/pages', (req, res) => {
 });
 
 // Get page details
-app.get('/api/pages/:id', (req, res) => {
-  const currentDb = readDB();
-  const page = currentDb.pages.find(p => p.id === req.params.id);
-  if (!page) {
-    return res.status(404).json({ error: 'Página de surpresa não encontrada.' });
+app.get('/api/pages/:id', async (req, res) => {
+  try {
+    let pages = await getAllPages();
+    // Always ensure demo page exists in Redis
+    if (!pages.find(p => p.id === 'exemplo-amor')) {
+      pages = [demoPage, ...pages];
+      await saveAllPages(pages);
+    }
+    const page = pages.find(p => p.id === req.params.id);
+    if (!page) {
+      return res.status(404).json({ error: 'Página de surpresa não encontrada.' });
+    }
+    return res.json(page);
+  } catch (err) {
+    console.error('Erro ao buscar página:', err);
+    return res.status(500).json({ error: 'Erro interno.' });
   }
-  return res.json(page);
 });
 
 // Get page status only
-app.get('/api/pages/:id/status', (req, res) => {
-  const currentDb = readDB();
-  const page = currentDb.pages.find(p => p.id === req.params.id);
-  if (!page) {
-    return res.status(404).json({ error: 'Página não encontrada' });
+app.get('/api/pages/:id/status', async (req, res) => {
+  try {
+    const pages = await getAllPages();
+    const page = pages.find(p => p.id === req.params.id);
+    if (!page) return res.status(404).json({ error: 'Página não encontrada' });
+    return res.json({ status: page.status, id: page.id });
+  } catch (err) {
+    return res.status(500).json({ error: 'Erro interno.' });
   }
-  return res.json({ status: page.status, id: page.id });
 });
 
-// Generate Pix Payment Info (Mercado Pago dynamic or Standard Pix payload builder)
+// Generate Pix Payment
 app.post('/api/checkout/create-pix', async (req, res) => {
   try {
     const { id } = req.body;
-    const currentDb = readDB();
-    const page = currentDb.pages.find(p => p.id === id);
+    const pages = await getAllPages();
+    const page = pages.find(p => p.id === id);
 
-    if (!page) {
-      return res.status(404).json({ error: 'Página não encontrada' });
-    }
+    if (!page) return res.status(404).json({ error: 'Página não encontrada' });
 
     const mpToken = process.env.MP_ACCESS_TOKEN;
 
-    // Official Mercado Pago Integration if credentials exist in env
     if (mpToken && mpToken.trim() !== '') {
       try {
         const { MercadoPagoConfig, Payment } = await import('mercadopago');
@@ -166,10 +217,7 @@ app.post('/api/checkout/create-pix', async (req, res) => {
             transaction_amount: Number(page.price || 19.90),
             description: `Página Surpresa AllofMe - ${page.names}`,
             payment_method_id: 'pix',
-            payer: {
-              email: 'cliente@allofme.com.br',
-              first_name: page.names
-            },
+            payer: { email: 'cliente@allofme.com.br', first_name: page.names },
             external_reference: page.id,
             notification_url: `${publicDomain}/api/webhooks/mercadopago`
           }
@@ -187,20 +235,15 @@ app.post('/api/checkout/create-pix', async (req, res) => {
           amount: page.price
         });
       } catch (mpErr) {
-        console.warn('⚠️ Erro ao comunicar com a API do Mercado Pago:', mpErr.message);
+        console.warn('⚠️ Erro Mercado Pago:', mpErr.message);
       }
     }
 
-    // Fallback: Pix payload builder if token is not set yet
-    const fakePixCopyPaste = `00020126580014BR.GOV.BCB.PIX0136allofme-${id}-pix-pagamento5204000053039865405${Number(page.price || 19.90).toFixed(2)}5802BR5914ALLOFME CASAIS6009SAO PAULO62070503***6304D1B8`;
-    
-    // Generate QR Code image as Base64 Data URL
+    // Fallback simulated Pix
+    const fakePixCopyPaste = `00020126580014BR.GOV.BCB.PIX0136allofme-${id}5204000053039865405${Number(page.price || 19.90).toFixed(2)}5802BR5914ALLOFME CASAIS6009SAO PAULO62070503***6304D1B8`;
     const qrCodeImage = await QRCode.toDataURL(fakePixCopyPaste, {
       margin: 2,
-      color: {
-        dark: '#be123c',
-        light: '#ffffff'
-      }
+      color: { dark: '#be123c', light: '#ffffff' }
     });
 
     return res.json({
@@ -217,24 +260,25 @@ app.post('/api/checkout/create-pix', async (req, res) => {
   }
 });
 
-// Simulate instant payment approval (Developer Mode)
-app.post('/api/checkout/simulate-pay', (req, res) => {
-  const { id } = req.body;
-  const currentDb = readDB();
-  const pageIndex = currentDb.pages.findIndex(p => p.id === id);
+// Simulate payment (Dev mode)
+app.post('/api/checkout/simulate-pay', async (req, res) => {
+  try {
+    const { id } = req.body;
+    const pages = await getAllPages();
+    const pageIndex = pages.findIndex(p => p.id === id);
+    if (pageIndex === -1) return res.status(404).json({ error: 'Página não encontrada' });
 
-  if (pageIndex === -1) {
-    return res.status(404).json({ error: 'Página não encontrada' });
+    pages[pageIndex].status = 'paid';
+    pages[pageIndex].paidAt = new Date().toISOString();
+    await saveAllPages(pages);
+
+    return res.json({ success: true, message: 'Pagamento aprovado!', surpriseUrl: `/surpresa/${id}` });
+  } catch (err) {
+    return res.status(500).json({ error: 'Erro interno.' });
   }
-
-  currentDb.pages[pageIndex].status = 'paid';
-  currentDb.pages[pageIndex].paidAt = new Date().toISOString();
-  writeDB(currentDb);
-
-  return res.json({ success: true, message: 'Pagamento aprovado com sucesso!', surpriseUrl: `/surpresa/${id}` });
 });
 
-// Mercado Pago Webhook Notification Handler
+// Mercado Pago Webhook
 app.post('/api/webhooks/mercadopago', async (req, res) => {
   try {
     const { type, data } = req.body;
@@ -249,29 +293,31 @@ app.post('/api/webhooks/mercadopago', async (req, res) => {
 
       if (paymentInfo.status === 'approved' && paymentInfo.external_reference) {
         const pageId = paymentInfo.external_reference;
-        const currentDb = readDB();
-        const pageIndex = currentDb.pages.findIndex(p => p.id === pageId);
+        const pages = await getAllPages();
+        const pageIndex = pages.findIndex(p => p.id === pageId);
         if (pageIndex !== -1) {
-          currentDb.pages[pageIndex].status = 'paid';
-          currentDb.pages[pageIndex].paidAt = new Date().toISOString();
-          writeDB(currentDb);
-          console.log(`✅ Pagamento Mercado Pago APROVADO para a surpresa: ${pageId}`);
+          pages[pageIndex].status = 'paid';
+          pages[pageIndex].paidAt = new Date().toISOString();
+          await saveAllPages(pages);
+          console.log(`✅ Pagamento APROVADO: ${pageId}`);
         }
       }
     }
     return res.status(200).send('OK');
   } catch (err) {
-    console.error('Erro no Webhook Mercado Pago:', err);
+    console.error('Erro Webhook:', err);
     return res.status(500).send('Error');
   }
 });
 
-// Serve frontend build static files in production if dist directory exists
+// Serve frontend (local only)
 const distPath = path.join(__dirname, 'dist');
 if (fs.existsSync(distPath)) {
   app.use(express.static(distPath));
   app.get('*', (req, res) => {
-    res.sendFile(path.join(distPath, 'index.html'));
+    if (!req.path.startsWith('/api')) {
+      res.sendFile(path.join(distPath, 'index.html'));
+    }
   });
 }
 
@@ -279,9 +325,9 @@ if (!process.env.VERCEL) {
   app.listen(PORT, () => {
     console.log(`❤️ Servidor AllofMe rodando na porta ${PORT}`);
     if (process.env.MP_ACCESS_TOKEN) {
-      console.log(`💳 Mercado Pago ATIVADO em modo de produção!`);
+      console.log(`💳 Mercado Pago ATIVADO!`);
     } else {
-      console.log(`⚠️ Mercado Pago não configurado. Para ativar cobranças reais, defina MP_ACCESS_TOKEN no arquivo .env`);
+      console.log(`⚠️ MP_ACCESS_TOKEN não configurado.`);
     }
   });
 }
