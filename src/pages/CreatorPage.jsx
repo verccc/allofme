@@ -27,7 +27,8 @@ import {
 export default function CreatorPage() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
-  const selectedPlanPrice = parseFloat(searchParams.get('plano')) || 19.90;
+  const requestedPlanPrice = Number(searchParams.get('plano'));
+  const selectedPlanPrice = requestedPlanPrice === 7.90 ? 7.90 : 4.90;
 
   const [activeTab, setActiveTab] = useState('basic');
   const [previewMode, setPreviewMode] = useState('mobile'); // 'mobile' | 'desktop'

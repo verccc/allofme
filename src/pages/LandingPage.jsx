@@ -207,7 +207,7 @@ export default function LandingPage() {
                 <h3 className="text-xl font-bold text-white">Plano Digital</h3>
                 <p className="text-slate-400 text-xs mt-1">Acesso online completo por 1 ano</p>
                 <div className="my-6">
-                  <span className="text-4xl font-extrabold text-white">R$ 19,90</span>
+                  <span className="text-4xl font-extrabold text-white">R$ 4,90</span>
                   <span className="text-slate-400 text-xs ml-2">pagamento único</span>
                 </div>
 
@@ -228,7 +228,7 @@ export default function LandingPage() {
               </div>
 
               <button
-                onClick={() => navigate('/criar?plano=19.90')}
+                onClick={() => navigate('/criar?plano=4.90')}
                 className="w-full py-3.5 rounded-full bg-slate-900 border border-rose-500/40 hover:bg-rose-600 hover:text-white text-rose-300 font-bold text-sm transition-all"
               >
                 Criar Plano Digital
@@ -248,7 +248,7 @@ export default function LandingPage() {
                 <p className="text-rose-200 text-xs mt-1">Acesso vitalício + Cartão QR Code para impressão</p>
                 <div className="my-6">
                   <span className="text-4xl font-extrabold text-transparent bg-clip-text bg-gradient-to-r from-rose-300 via-pink-200 to-amber-200">
-                    R$ 29,90
+                    R$ 7,90
                   </span>
                   <span className="text-slate-400 text-xs ml-2">pagamento único</span>
                 </div>
@@ -270,7 +270,7 @@ export default function LandingPage() {
               </div>
 
               <button
-                onClick={() => navigate('/criar?plano=29.90')}
+                onClick={() => navigate('/criar?plano=7.90')}
                 className="w-full py-3.5 rounded-full bg-gradient-to-r from-rose-600 to-pink-600 hover:brightness-110 text-white font-extrabold text-sm shadow-lg transition-all"
               >
                 Criar Plano Eterno ❤️

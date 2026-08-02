@@ -133,7 +133,7 @@ export default function SurprisePage() {
             <div className="my-6 p-4 rounded-2xl bg-slate-950 border border-slate-800">
               <span className="text-xs text-slate-400">Valor do Plano:</span>
               <div className="text-2xl font-extrabold text-rose-400">
-                R$ {(page.price || 19.90).toFixed(2)}
+                R$ {(page.price || 4.90).toFixed(2)}
               </div>
             </div>
 

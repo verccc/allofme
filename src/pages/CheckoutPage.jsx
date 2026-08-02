@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
+import { useParams, useNavigate } from 'react-router-dom';
 import Navbar from '../components/Navbar';
 import Footer from '../components/Footer';
 import { getPage, createPixCharge, simulatePayment, getPageStatus } from '../services/api';
@@ -9,12 +9,8 @@ import confetti from 'canvas-confetti';
 export default function CheckoutPage() {
   const { id } = useParams();
   const navigate = useNavigate();
-  const [searchParams] = useSearchParams();
-
-  // Developer mode enabled if URL contains ?dev=true or ?test=1
-  const isDevModeParam = searchParams.get('dev') === 'true' || searchParams.get('test') === '1';
-  const [showDevPanel, setShowDevPanel] = useState(isDevModeParam);
-  const [secretClickCount, setSecretClickCount] = useState(0);
+  // Only available while Vite runs locally and both test flags are enabled.
+  const showDevPanel = import.meta.env.DEV && import.meta.env.VITE_ENABLE_TEST_PAYMENTS === 'true';
 
   const [page, setPage] = useState(null);
   const [pixInfo, setPixInfo] = useState(null);
@@ -136,9 +132,7 @@ export default function CheckoutPage() {
           
           <div className="text-center mb-6">
             <div
-              onClick={handleSecretHeaderClick}
-              className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-rose-500/10 border border-rose-500/20 text-rose-300 text-xs font-bold uppercase tracking-wider mb-2 cursor-pointer select-none"
-              title="Clique para obter detalhes"
+              className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-rose-500/10 border border-rose-500/20 text-rose-300 text-xs font-bold uppercase tracking-wider mb-2 select-none"
             >
               <Lock className="w-3.5 h-3.5" /> Quase Pronto! Liberação Automática
             </div>
@@ -155,7 +149,7 @@ export default function CheckoutPage() {
             <div>
               <span className="text-xs text-slate-400">Total a pagar:</span>
               <div className="text-2xl font-extrabold text-transparent bg-clip-text bg-gradient-to-r from-rose-400 to-pink-300">
-                R$ {(page?.price || 19.90).toFixed(2)}
+                R$ {(page?.price || 4.90).toFixed(2)}
               </div>
             </div>
             <div className="text-right">

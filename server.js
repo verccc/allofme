@@ -13,6 +13,9 @@ const __dirname = path.dirname(__filename);
 
 const app = express();
 const PORT = process.env.PORT || 5000;
+const PLAN_PRICES = [4.90, 7.90];
+const DEFAULT_PLAN_PRICE = PLAN_PRICES[0];
+const DEV_TEST_MODE = process.env.NODE_ENV !== 'production' && process.env.DEV_TEST_MODE === 'true';
 
 app.use(cors());
 app.use(express.json({ limit: '50mb' }));
@@ -38,6 +41,11 @@ if (USE_REDIS) {
 }
 
 const DB_FILE = path.join(__dirname, 'db.json');
+
+function getPlanPrice(value) {
+  const price = Number(value);
+  return PLAN_PRICES.find((planPrice) => Math.abs(planPrice - price) < 0.001) ?? DEFAULT_PLAN_PRICE;
+}
 
 // ── Local (file-based) helpers ────────────────────────────────────────────────
 function readLocalDB() {
@@ -100,7 +108,7 @@ const demoPage = {
   ],
   passcode: '',
   status: 'paid',
-  price: 19.90,
+  price: DEFAULT_PLAN_PRICE,
   createdAt: new Date().toISOString()
 };
 
@@ -140,7 +148,7 @@ app.post('/api/pages', async (req, res) => {
       quiz: quiz || [],
       passcode: passcode || '',
       status: 'pending_payment',
-      price: planPrice || 19.90,
+      price: getPlanPrice(planPrice),
       createdAt: new Date().toISOString()
     };
 
@@ -214,7 +222,7 @@ app.post('/api/checkout/create-pix', async (req, res) => {
 
         const paymentData = await payment.create({
           body: {
-            transaction_amount: Number(page.price || 19.90),
+            transaction_amount: Number(page.price || DEFAULT_PLAN_PRICE),
             description: `Página Surpresa AllofMe - ${page.names}`,
             payment_method_id: 'pix',
             payer: { email: 'cliente@allofme.com.br', first_name: page.names },
@@ -240,7 +248,7 @@ app.post('/api/checkout/create-pix', async (req, res) => {
     }
 
     // Fallback simulated Pix
-    const fakePixCopyPaste = `00020126580014BR.GOV.BCB.PIX0136allofme-${id}5204000053039865405${Number(page.price || 19.90).toFixed(2)}5802BR5914ALLOFME CASAIS6009SAO PAULO62070503***6304D1B8`;
+    const fakePixCopyPaste = `00020126580014BR.GOV.BCB.PIX0136allofme-${id}5204000053039865405${Number(page.price || DEFAULT_PLAN_PRICE).toFixed(2)}5802BR5914ALLOFME CASAIS6009SAO PAULO62070503***6304D1B8`;
     const qrCodeImage = await QRCode.toDataURL(fakePixCopyPaste, {
       margin: 2,
       color: { dark: '#be123c', light: '#ffffff' }
@@ -252,7 +260,7 @@ app.post('/api/checkout/create-pix', async (req, res) => {
       isDemoMode: true,
       qrCodeImage,
       copyPasteCode: fakePixCopyPaste,
-      amount: page.price || 19.90
+      amount: page.price || DEFAULT_PLAN_PRICE
     });
   } catch (err) {
     console.error('Erro ao gerar Pix:', err);
@@ -262,6 +270,9 @@ app.post('/api/checkout/create-pix', async (req, res) => {
 
 // Simulate payment (Dev mode)
 app.post('/api/checkout/simulate-pay', async (req, res) => {
+  if (!DEV_TEST_MODE) {
+    return res.status(403).json({ error: 'Simulação disponível apenas no ambiente local de desenvolvimento.' });
+  }
   try {
     const { id } = req.body;
     const pages = await getAllPages();
