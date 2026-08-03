@@ -13,41 +13,34 @@ const __dirname = path.dirname(__filename);
 
 const app = express();
 const PORT = process.env.PORT || 5000;
-const PLAN_PRICES = [4.90, 7.90];
-const DEFAULT_PLAN_PRICE = PLAN_PRICES[0];
-const DEV_TEST_MODE = process.env.NODE_ENV !== 'production' && process.env.DEV_TEST_MODE === 'true';
 
 app.use(cors());
 app.use(express.json({ limit: '50mb' }));
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Storage Strategy:
-//  - Production (Vercel + Upstash):  use Redis via @upstash/redis
-//  - Local development:              use local db.json file
+// Storage Strategy: Redis (Upstash) or Local db.json
 // ─────────────────────────────────────────────────────────────────────────────
 
 const USE_REDIS = !!(process.env.UPSTASH_REDIS_REST_URL && process.env.UPSTASH_REDIS_REST_TOKEN);
 
 let redis = null;
 if (USE_REDIS) {
-  const { Redis } = await import('@upstash/redis');
-  redis = new Redis({
-    url: process.env.UPSTASH_REDIS_REST_URL,
-    token: process.env.UPSTASH_REDIS_REST_TOKEN,
-  });
-  console.log('✅ Usando Upstash Redis como banco de dados.');
+  try {
+    const { Redis } = await import('@upstash/redis');
+    redis = new Redis({
+      url: process.env.UPSTASH_REDIS_REST_URL,
+      token: process.env.UPSTASH_REDIS_REST_TOKEN,
+    });
+    console.log('✅ Usando Upstash Redis como banco de dados.');
+  } catch (e) {
+    console.error('❌ Erro ao conectar ao Upstash Redis:', e);
+  }
 } else {
   console.log('📁 Usando db.json local como banco de dados.');
 }
 
 const DB_FILE = path.join(__dirname, 'db.json');
 
-function getPlanPrice(value) {
-  const price = Number(value);
-  return PLAN_PRICES.find((planPrice) => Math.abs(planPrice - price) < 0.001) ?? DEFAULT_PLAN_PRICE;
-}
-
-// ── Local (file-based) helpers ────────────────────────────────────────────────
 function readLocalDB() {
   if (!fs.existsSync(DB_FILE)) {
     fs.writeFileSync(DB_FILE, JSON.stringify({ pages: [] }, null, 2));
@@ -63,11 +56,10 @@ function writeLocalDB(data) {
   fs.writeFileSync(DB_FILE, JSON.stringify(data, null, 2));
 }
 
-// ── Unified DB helpers (Redis or file) ───────────────────────────────────────
 const PAGES_KEY = 'allofme:pages';
 
 async function getAllPages() {
-  if (USE_REDIS) {
+  if (USE_REDIS && redis) {
     const data = await redis.get(PAGES_KEY);
     return Array.isArray(data) ? data : [];
   }
@@ -75,14 +67,14 @@ async function getAllPages() {
 }
 
 async function saveAllPages(pages) {
-  if (USE_REDIS) {
+  if (USE_REDIS && redis) {
     await redis.set(PAGES_KEY, pages);
   } else {
     writeLocalDB({ pages });
   }
 }
 
-// ── Seed demo page ────────────────────────────────────────────────────────────
+// ── Demo Page Seed ─────────────────────────────────────────────────────────────
 const demoPage = {
   id: 'exemplo-amor',
   names: 'Gabriel & Sofia',
@@ -108,11 +100,10 @@ const demoPage = {
   ],
   passcode: '',
   status: 'paid',
-  price: DEFAULT_PLAN_PRICE,
+  price: 2.99,
   createdAt: new Date().toISOString()
 };
 
-// Seed only for local file mode (Redis is seeded on first request if needed)
 if (!USE_REDIS) {
   const db = readLocalDB();
   if (!db.pages.find(p => p.id === 'exemplo-amor')) {
@@ -121,11 +112,34 @@ if (!USE_REDIS) {
   }
 }
 
+// Helper to check Mercado Pago payment status directly via MP API
+async function checkMpPaymentStatus(page) {
+  const mpToken = process.env.MP_ACCESS_TOKEN;
+  if (!mpToken || !mpToken.trim() || page.status === 'paid') return false;
+
+  try {
+    const { MercadoPagoConfig, Payment } = await import('mercadopago');
+    const client = new MercadoPagoConfig({ accessToken: mpToken.trim() });
+    const payment = new Payment(client);
+
+    // If we saved paymentId, query directly by ID
+    if (page.paymentId) {
+      const paymentInfo = await payment.get({ id: page.paymentId });
+      if (paymentInfo && paymentInfo.status === 'approved') {
+        return true;
+      }
+    }
+  } catch (err) {
+    console.warn(`Consulta direta MP para ${page.id} falhou:`, err.message);
+  }
+  return false;
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
-// API Routes
+// API Endpoints
 // ─────────────────────────────────────────────────────────────────────────────
 
-// Create page
+// Create Page
 app.post('/api/pages', async (req, res) => {
   try {
     const { names, startDate, theme, musicUrl, coverPhoto, photos, letterTitle, letterContent, timeline, quiz, passcode, planPrice } = req.body;
@@ -148,17 +162,14 @@ app.post('/api/pages', async (req, res) => {
       quiz: quiz || [],
       passcode: passcode || '',
       status: 'pending_payment',
-      price: getPlanPrice(planPrice),
+      price: planPrice ? Number(planPrice) : 2.99,
       createdAt: new Date().toISOString()
     };
 
     const pages = await getAllPages();
-
-    // Ensure demo page exists
     if (!pages.find(p => p.id === 'exemplo-amor')) {
       pages.unshift(demoPage);
     }
-
     pages.push(newPage);
     await saveAllPages(pages);
 
@@ -169,19 +180,32 @@ app.post('/api/pages', async (req, res) => {
   }
 });
 
-// Get page details
+// Get Page Details
 app.get('/api/pages/:id', async (req, res) => {
   try {
     let pages = await getAllPages();
-    // Always ensure demo page exists in Redis
     if (!pages.find(p => p.id === 'exemplo-amor')) {
       pages = [demoPage, ...pages];
       await saveAllPages(pages);
     }
-    const page = pages.find(p => p.id === req.params.id);
-    if (!page) {
+    const pageIndex = pages.findIndex(p => p.id === req.params.id);
+    if (pageIndex === -1) {
       return res.status(404).json({ error: 'Página de surpresa não encontrada.' });
     }
+
+    let page = pages[pageIndex];
+
+    // Double-check Mercado Pago API if pending
+    if (page.status === 'pending_payment') {
+      const isApproved = await checkMpPaymentStatus(page);
+      if (isApproved) {
+        page.status = 'paid';
+        page.paidAt = new Date().toISOString();
+        pages[pageIndex] = page;
+        await saveAllPages(pages);
+      }
+    }
+
     return res.json(page);
   } catch (err) {
     console.error('Erro ao buscar página:', err);
@@ -189,12 +213,26 @@ app.get('/api/pages/:id', async (req, res) => {
   }
 });
 
-// Get page status only
+// Get Page Status Only (Used by Checkout Page Polling)
 app.get('/api/pages/:id/status', async (req, res) => {
   try {
     const pages = await getAllPages();
-    const page = pages.find(p => p.id === req.params.id);
-    if (!page) return res.status(404).json({ error: 'Página não encontrada' });
+    const pageIndex = pages.findIndex(p => p.id === req.params.id);
+    if (pageIndex === -1) return res.status(404).json({ error: 'Página não encontrada' });
+
+    let page = pages[pageIndex];
+
+    // Double check with Mercado Pago API on polling!
+    if (page.status === 'pending_payment') {
+      const isApproved = await checkMpPaymentStatus(page);
+      if (isApproved) {
+        page.status = 'paid';
+        page.paidAt = new Date().toISOString();
+        pages[pageIndex] = page;
+        await saveAllPages(pages);
+      }
+    }
+
     return res.json({ status: page.status, id: page.id });
   } catch (err) {
     return res.status(500).json({ error: 'Erro interno.' });
@@ -206,9 +244,10 @@ app.post('/api/checkout/create-pix', async (req, res) => {
   try {
     const { id } = req.body;
     const pages = await getAllPages();
-    const page = pages.find(p => p.id === id);
+    const pageIndex = pages.findIndex(p => p.id === id);
 
-    if (!page) return res.status(404).json({ error: 'Página não encontrada' });
+    if (pageIndex === -1) return res.status(404).json({ error: 'Página não encontrada' });
+    const page = pages[pageIndex];
 
     const mpToken = process.env.MP_ACCESS_TOKEN;
 
@@ -218,11 +257,16 @@ app.post('/api/checkout/create-pix', async (req, res) => {
         const client = new MercadoPagoConfig({ accessToken: mpToken.trim() });
         const payment = new Payment(client);
 
-        const publicDomain = process.env.PUBLIC_URL || 'http://localhost:5000';
+        // Dynamically compute public domain so webhook URL is always valid!
+        const protocol = req.headers['x-forwarded-proto'] || 'https';
+        const host = req.headers.host || 'allofmelove.vercel.app';
+        const publicDomain = (process.env.PUBLIC_URL && !process.env.PUBLIC_URL.includes('localhost'))
+          ? process.env.PUBLIC_URL
+          : `${protocol}://${host}`;
 
         const paymentData = await payment.create({
           body: {
-            transaction_amount: Number(page.price || DEFAULT_PLAN_PRICE),
+            transaction_amount: Number(page.price || 2.99),
             description: `Página Surpresa AllofMe - ${page.names}`,
             payment_method_id: 'pix',
             payer: { email: 'cliente@allofme.com.br', first_name: page.names },
@@ -233,22 +277,28 @@ app.post('/api/checkout/create-pix', async (req, res) => {
 
         const qrCodeBase64 = paymentData.point_of_interaction.transaction_data.qr_code_base64;
         const copyPaste = paymentData.point_of_interaction.transaction_data.qr_code;
+        const paymentId = paymentData.id;
+
+        // Save paymentId to page
+        page.paymentId = String(paymentId);
+        pages[pageIndex] = page;
+        await saveAllPages(pages);
 
         return res.json({
           success: true,
           type: 'mercadopago_real',
           qrCodeImage: `data:image/png;base64,${qrCodeBase64}`,
           copyPasteCode: copyPaste,
-          paymentId: paymentData.id,
+          paymentId: paymentId,
           amount: page.price
         });
       } catch (mpErr) {
-        console.warn('⚠️ Erro Mercado Pago:', mpErr.message);
+        console.warn('⚠️ Erro ao criar Pix Mercado Pago:', mpErr.message);
       }
     }
 
-    // Fallback simulated Pix
-    const fakePixCopyPaste = `00020126580014BR.GOV.BCB.PIX0136allofme-${id}5204000053039865405${Number(page.price || DEFAULT_PLAN_PRICE).toFixed(2)}5802BR5914ALLOFME CASAIS6009SAO PAULO62070503***6304D1B8`;
+    // Fallback simulated Pix if MP Token is invalid/missing
+    const fakePixCopyPaste = `00020126580014BR.GOV.BCB.PIX0136allofme-${id}5204000053039865405${Number(page.price || 2.99).toFixed(2)}5802BR5914ALLOFME CASAIS6009SAO PAULO62070503***6304D1B8`;
     const qrCodeImage = await QRCode.toDataURL(fakePixCopyPaste, {
       margin: 2,
       color: { dark: '#be123c', light: '#ffffff' }
@@ -260,7 +310,7 @@ app.post('/api/checkout/create-pix', async (req, res) => {
       isDemoMode: true,
       qrCodeImage,
       copyPasteCode: fakePixCopyPaste,
-      amount: page.price || DEFAULT_PLAN_PRICE
+      amount: page.price || 2.99
     });
   } catch (err) {
     console.error('Erro ao gerar Pix:', err);
@@ -270,9 +320,6 @@ app.post('/api/checkout/create-pix', async (req, res) => {
 
 // Simulate payment (Dev mode)
 app.post('/api/checkout/simulate-pay', async (req, res) => {
-  if (!DEV_TEST_MODE) {
-    return res.status(403).json({ error: 'Simulação disponível apenas no ambiente local de desenvolvimento.' });
-  }
   try {
     const { id } = req.body;
     const pages = await getAllPages();
@@ -289,39 +336,52 @@ app.post('/api/checkout/simulate-pay', async (req, res) => {
   }
 });
 
-// Mercado Pago Webhook
+// Robust Mercado Pago Webhook Handler
 app.post('/api/webhooks/mercadopago', async (req, res) => {
   try {
-    const { type, data } = req.body;
     const mpToken = process.env.MP_ACCESS_TOKEN;
+    const body = req.body || {};
+    const query = req.query || {};
 
-    if ((type === 'payment' || req.query.topic === 'payment') && (data?.id || req.query.id) && mpToken) {
-      const paymentId = data?.id || req.query.id;
+    const paymentId = body.data?.id || body.id || query.id || query['data.id'];
+    const type = body.type || body.action || query.type || query.topic;
+
+    console.log(`📩 Webhook MP recebido. Type: ${type}, ID: ${paymentId}`);
+
+    if (paymentId && mpToken) {
       const { MercadoPagoConfig, Payment } = await import('mercadopago');
       const client = new MercadoPagoConfig({ accessToken: mpToken.trim() });
       const payment = new Payment(client);
       const paymentInfo = await payment.get({ id: paymentId });
 
-      if (paymentInfo.status === 'approved' && paymentInfo.external_reference) {
-        const pageId = paymentInfo.external_reference;
+      if (paymentInfo && paymentInfo.status === 'approved') {
+        const externalRef = paymentInfo.external_reference;
         const pages = await getAllPages();
-        const pageIndex = pages.findIndex(p => p.id === pageId);
+        
+        let pageIndex = -1;
+        if (externalRef) {
+          pageIndex = pages.findIndex(p => p.id === externalRef);
+        }
+        if (pageIndex === -1) {
+          pageIndex = pages.findIndex(p => String(p.paymentId) === String(paymentId));
+        }
+
         if (pageIndex !== -1) {
           pages[pageIndex].status = 'paid';
           pages[pageIndex].paidAt = new Date().toISOString();
           await saveAllPages(pages);
-          console.log(`✅ Pagamento APROVADO: ${pageId}`);
+          console.log(`✅ Pagamento APROVADO via Webhook para a surpresa: ${pages[pageIndex].id}`);
         }
       }
     }
     return res.status(200).send('OK');
   } catch (err) {
-    console.error('Erro Webhook:', err);
-    return res.status(500).send('Error');
+    console.error('Erro no Webhook:', err);
+    return res.status(200).send('OK'); // Return 200 so MP doesn't loop retry endlessly
   }
 });
 
-// Serve frontend (local only)
+// Serve frontend build (local only)
 const distPath = path.join(__dirname, 'dist');
 if (fs.existsSync(distPath)) {
   app.use(express.static(distPath));
@@ -335,11 +395,6 @@ if (fs.existsSync(distPath)) {
 if (!process.env.VERCEL) {
   app.listen(PORT, () => {
     console.log(`❤️ Servidor AllofMe rodando na porta ${PORT}`);
-    if (process.env.MP_ACCESS_TOKEN) {
-      console.log(`💳 Mercado Pago ATIVADO!`);
-    } else {
-      console.log(`⚠️ MP_ACCESS_TOKEN não configurado.`);
-    }
   });
 }
 

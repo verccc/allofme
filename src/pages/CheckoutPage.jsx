@@ -149,7 +149,7 @@ export default function CheckoutPage() {
             <div>
               <span className="text-xs text-slate-400">Total a pagar:</span>
               <div className="text-2xl font-extrabold text-transparent bg-clip-text bg-gradient-to-r from-rose-400 to-pink-300">
-                R$ {(page?.price || 4.90).toFixed(2)}
+                R$ {(page?.price || 2.99).toFixed(2)}
               </div>
             </div>
             <div className="text-right">

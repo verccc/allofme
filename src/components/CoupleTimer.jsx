@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { Sparkles, Heart } from 'lucide-react';
 
 export default function CoupleTimer({ startDate }) {
   const [elapsed, setElapsed] = useState({
@@ -52,20 +53,25 @@ export default function CoupleTimer({ startDate }) {
 
   return (
     <div className="w-full max-w-4xl mx-auto my-8 px-4">
-      <h3 className="text-center text-sm md:text-base font-medium tracking-widest text-rose-300 uppercase mb-4">
-        ✨ Juntos Há Exatamente ✨
-      </h3>
+      <div className="flex items-center justify-center gap-2 text-center text-xs md:text-sm font-semibold tracking-widest text-rose-300 uppercase mb-5">
+        <Sparkles className="w-4 h-4 text-amber-300 animate-spin" style={{ animationDuration: '6s' }} />
+        <span>Juntos Há Exatamente</span>
+        <Sparkles className="w-4 h-4 text-amber-300 animate-spin" style={{ animationDuration: '6s' }} />
+      </div>
 
-      <div className="grid grid-cols-3 md:grid-cols-6 gap-3 md:gap-4">
+      <div className="grid grid-cols-3 md:grid-cols-6 gap-2.5 md:gap-4">
         {timerItems.map((item, idx) => (
           <div
             key={idx}
-            className="flex flex-col items-center justify-center p-3 md:p-4 rounded-2xl bg-slate-900/80 border border-rose-500/20 backdrop-blur-md shadow-[0_0_20px_rgba(225,29,72,0.15)] transform hover:scale-105 transition-all duration-300"
+            className="group relative flex flex-col items-center justify-center p-3.5 md:p-5 rounded-2xl bg-gradient-to-b from-slate-900/90 to-slate-950/90 border border-rose-500/25 backdrop-blur-xl shadow-[0_4px_25px_rgba(225,29,72,0.12)] hover:border-rose-500/60 hover:shadow-[0_8px_35px_rgba(244,63,94,0.3)] transition-all duration-300 transform hover:-translate-y-1"
           >
-            <span className="text-2xl md:text-4xl font-extrabold text-transparent bg-clip-text bg-gradient-to-r from-rose-400 via-pink-300 to-rose-500 font-sans">
+            <div className="absolute inset-0 rounded-2xl bg-gradient-to-tr from-rose-500/10 via-pink-500/5 to-amber-500/5 opacity-0 group-hover:opacity-100 transition-opacity duration-500 pointer-events-none" />
+
+            <span className="text-2xl md:text-4xl font-extrabold text-transparent bg-clip-text bg-gradient-to-b from-white via-rose-100 to-rose-400 font-sans tracking-tight drop-shadow-sm">
               {String(item.value).padStart(2, '0')}
             </span>
-            <span className="text-[10px] md:text-xs font-semibold tracking-wider text-rose-200/70 uppercase mt-1">
+
+            <span className="text-[10px] md:text-xs font-bold tracking-widest text-rose-300/80 uppercase mt-1">
               {item.label}
             </span>
           </div>
